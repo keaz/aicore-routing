@@ -1,0 +1,346 @@
+/// Finds the route for a method and a path.
+///
+/// A route has a value of any type, for example a number, a variant of an enum or a
+/// function. The module knows no server: it works with texts.
+///
+/// | Part of a pattern | Matches |
+/// |---|---|
+/// | `users` | this text |
+/// | `:id` | one part of a path, and gives it the name `id` |
+/// | `*` | all parts that are left, also none. It is the last part. |
+module routing;
+
+import std.bytes;
+import std.option;
+import std.result;
+import std.string;
+import std.vec;
+
+/// Why a route could not be added.
+#[derive(Eq, Debug)]
+pub enum RouteError {
+    /// The pattern is not valid. The text says why.
+    InvalidPattern(String),
+    /// A method has letters and `-` only, or it is `*`.
+    InvalidMethod(String),
+    /// A route that is there already would take requests of the new one. The text has the
+    /// other route, for example `GET /users/:id`.
+    Hidden(String),
+    /// The router has as many routes as it can have.
+    Full,
+}
+
+/// The names and values of the `:name` parts, in the order of the pattern.
+#[derive(Eq, Debug)]
+pub struct Params {
+    items: Vec[(String, String)],
+}
+
+impl Params {
+    /// The value of a name, as it is in the path: `%20` is still there.
+    pub fn get(self: Params, name: String) -> Option[String] {
+        for item in self.items {
+            if item.0 == name {
+                return Some(item.1);
+            };
+        };
+        None
+    }
+
+    /// All names and values.
+    pub fn list(self: Params) -> Vec[(String, String)] {
+        self.items
+    }
+}
+
+/// What a router knows about a method and a path.
+pub enum Found[T] {
+    /// The value of the route, and the parts of the path that have a name.
+    Matched(T, Params),
+    /// Routes match the path, but not the method. These are their methods, for the status
+    /// 405 and the header `allow`.
+    WrongMethod(Vec[String]),
+    /// No route matches the path.
+    NoRoute,
+}
+
+#[derive(Eq)]
+enum Part {
+    Fixed(String),
+    Named(String),
+    Rest,
+}
+
+struct Route[T] {
+    method: String,
+    pattern: String,
+    parts: Vec[Part],
+    target: T,
+}
+
+/// A list of routes. The first route that matches wins.
+///
+/// A route can only come after routes that are more exact, or that match other requests.
+/// So the order in the program cannot hide a route:
+///
+/// - a method is more exact than `*`;
+/// - with equal methods, the first part that differs decides: a text is more exact than
+///   `:name`, and `:name` is more exact than `*`.
+///
+/// ```aic
+/// let mut routes: Router[Int] = routing.new_router();
+/// routes.add("GET", "/users/me", 1)?;
+/// routes.add("GET", "/users/:id", 2)?;
+/// match routes.find("GET", "/users/42") {
+///     Matched(number, params) => ..,      // 2, and params.get("id") is Some("42")
+///     WrongMethod(allowed) => ..,
+///     NoRoute => ..,
+/// }
+/// ```
+pub struct Router[T] {
+    routes: Vec[Route[T]],
+    most: Int,
+}
+
+/// A router without routes.
+pub fn new_router[T]() -> Router[T] {
+    new_router_with_limit(9223372036854775807)
+}
+
+/// A router that takes at most `most` routes. The next one gives `Full`.
+pub fn new_router_with_limit[T](most: Int) -> Router[T] {
+    let routes: Vec[Route[T]] = vec.new_vec();
+    Router {routes: routes, most: most}
+}
+
+impl[T] Router[T] {
+    /// Adds a route. After an error the router is as it was before.
+    ///
+    /// The case of a method does not matter. Empty parts of a pattern do not count, so
+    /// `/a/b`, `/a//b` and `/a/b/` are the same.
+    pub fn add(&mut self, method: String, pattern: String, target: T) -> Result[(), RouteError] {
+        let clear = string.to_upper(method);
+        if !is_method(clear) {
+            return Err(InvalidMethod(method));
+        };
+        let parts = pattern_parts(pattern)?;
+        for route in self.routes {
+            let has_method = route.method == clear || route.method == "*" || clear == "*";
+            if has_method
+                && has_common_path(route.parts, parts)
+                && !is_more_exact(route, clear, parts)
+            {
+                return Err(Hidden(f"{route.method} {route.pattern}"));
+            };
+        };
+        if self.routes.len() >= self.most {
+            return Err(Full());
+        };
+        self.routes = vec.push(
+            self.routes,
+            Route {method: clear, pattern: pattern, parts: parts, target: target},
+        );
+        Ok(())
+    }
+
+    /// Finds the route for a request. `path` is the path without the query. A path that
+    /// does not begin with `/` has no route.
+    pub fn find(self: Router[T], method: String, path: String) -> Found[T] {
+        if !string.starts_with(path, "/") {
+            return NoRoute();
+        };
+        let clear = string.to_upper(method);
+        let parts = split_path(path);
+        let mut allowed: Vec[String] = vec.new_vec();
+        for route in self.routes {
+            if matches(route.parts, parts) {
+                if route.method == clear || route.method == "*" {
+                    return Matched(route.target, params_of(route.parts, parts));
+                };
+                if !allowed.contains(route.method) {
+                    allowed = vec.push(allowed, route.method);
+                };
+            };
+        };
+        if allowed.is_empty() {
+            NoRoute()
+        } else {
+            WrongMethod(allowed)
+        }
+    }
+
+    /// The number of routes.
+    pub fn len(self: Router[T]) -> Int {
+        self.routes.len()
+    }
+}
+
+fn is_method(text: String) -> Bool {
+    if text == "*" {
+        return true;
+    };
+    let data = bytes.from_string(text);
+    for i in 0..text.len() {
+        let byte = data[i];
+        if (byte < 65u8 || byte > 90u8) && byte != 45u8 {
+            return false;
+        };
+    };
+    !text.is_empty()
+}
+
+fn split_path(path: String) -> Vec[String] {
+    let mut out: Vec[String] = vec.new_vec();
+    for part in string.split(path, "/") {
+        if !part.is_empty() {
+            out = vec.push(out, part);
+        };
+    };
+    out
+}
+
+fn pattern_parts(pattern: String) -> Result[Vec[Part], RouteError] {
+    if !string.starts_with(pattern, "/") {
+        return Err(InvalidPattern(f"'{pattern}' does not begin with '/'"));
+    };
+    let mut out: Vec[Part] = vec.new_vec();
+    for text in split_path(pattern) {
+        if let Some(Rest) = out.last() {
+            return Err(InvalidPattern(f"'{pattern}' has a part after '*'"));
+        };
+        let part = if text == "*" {
+            Rest()
+        } else if string.starts_with(text, ":") {
+            let name = bytes.byte_substring(text, 1, text.len());
+            if !is_name(name) {
+                return Err(InvalidPattern(
+                    f"the name in '{text}' has letters, digits and '_' only",
+                ));
+            };
+            if out.contains(Named(name)) {
+                return Err(InvalidPattern(f"'{pattern}' has the name '{name}' two times"));
+            };
+            Named(name)
+        } else if has_blank(text) {
+            return Err(InvalidPattern(f"'{pattern}' has a blank"));
+        } else {
+            Fixed(text)
+        };
+        out = vec.push(out, part);
+    };
+    Ok(out)
+}
+
+fn is_name(text: String) -> Bool {
+    let data = bytes.from_string(text);
+    for i in 0..text.len() {
+        let code = data[i] as Int;
+        let is_letter = 97 <= code && code <= 122 || 65 <= code && code <= 90;
+        if !is_letter && !(48 <= code && code <= 57) && code != 95 {
+            return false;
+        };
+    };
+    !text.is_empty()
+}
+
+fn has_blank(text: String) -> Bool {
+    let data = bytes.from_string(text);
+    for i in 0..text.len() {
+        if data[i] <= 32u8 {
+            return true;
+        };
+    };
+    false
+}
+
+fn matches(pattern: Vec[Part], path: Vec[String]) -> Bool {
+    let count = path.len();
+    let mut i = 0;
+    for part in pattern {
+        if part == Rest() {
+            return true;
+        };
+        if i == count {
+            return false;
+        };
+        if let Fixed(text) = part {
+            if text != path[i] {
+                return false;
+            };
+        };
+        i = i + 1;
+    };
+    i == count
+}
+
+fn params_of(pattern: Vec[Part], path: Vec[String]) -> Params {
+    let mut items: Vec[(String, String)] = vec.new_vec();
+    let mut i = 0;
+    for part in pattern {
+        if let Named(name) = part {
+            items = vec.push(items, (name, path[i]));
+        };
+        i = i + 1;
+    };
+    Params {items: items}
+}
+
+/// True when some path matches both patterns.
+fn has_common_path(left: Vec[Part], right: Vec[Part]) -> Bool {
+    let mut i = 0;
+    loop {
+        match (left.get(i), right.get(i)) {
+            (None, None) => {
+                return true;
+            },
+            (Some(Rest), _) => {
+                return true;
+            },
+            (_, Some(Rest)) => {
+                return true;
+            },
+            (None, _) => {
+                return false;
+            },
+            (_, None) => {
+                return false;
+            },
+            (Some(Fixed(a)), Some(Fixed(b))) => {
+                if a != b {
+                    return false;
+                };
+            },
+            _ => (),
+        };
+        i = i + 1;
+    }
+}
+
+/// True when the route is more exact than the new one, so it can come before it.
+fn is_more_exact[T](route: Route[T], method: String, parts: Vec[Part]) -> Bool {
+    if route.method != method {
+        return method == "*";
+    };
+    let mut i = 0;
+    loop {
+        let (old, new) = (rank(route.parts.get(i)), rank(parts.get(i)));
+        if old != new {
+            return old > new;
+        };
+        if old == 1 || old == 4 {
+            // Both patterns have `*` here, or both end.
+            return false;
+        };
+        i = i + 1;
+    }
+}
+
+/// How exact a part is. The end of a pattern is as exact as a text before `*`.
+fn rank(part: Option[Part]) -> Int {
+    match part {
+        Some(Fixed(_)) => 3,
+        Some(Named(_)) => 2,
+        Some(Rest) => 1,
+        None => 4,
+    }
+}

@@ -1,0 +1,53 @@
+//! The routes of a small service. The target of a route is a variant of an enum.
+//!
+//! Run: aic run examples/notes.aic
+import routing;
+import std.io;
+import std.option;
+import std.result;
+import std.string;
+import std.vec;
+
+enum Page {
+    List,
+    Create,
+    Show,
+    Files,
+}
+
+fn routes() -> Result[Router[Page], RouteError] {
+    let mut routes: Router[Page] = routing.new_router();
+    routes.add("GET", "/notes", List())?;
+    routes.add("POST", "/notes", Create())?;
+    routes.add("GET", "/notes/:id", Show())?;
+    routes.add("*", "/files/*", Files())?;
+    Ok(routes)
+}
+
+fn answer(routes: Router[Page], method: String, path: String) -> String {
+    match routes.find(method, path) {
+        Matched(List, _) => "all notes",
+        Matched(Create, _) => "a new note",
+        Matched(Show, params) => f"note {params.get("id").unwrap_or("?")}",
+        Matched(Files, _) => f"the file {path}",
+        WrongMethod(allowed) => f"405, allow: {string.join(allowed, ", ")}",
+        NoRoute => "404",
+    }
+}
+
+fn main() -> Int effects { io } capabilities { io } {
+    let Ok(routes) = routes() else {
+        return 1;
+    };
+    for request in [
+        ("GET", "/notes"),
+        ("POST", "/notes"),
+        ("GET", "/notes/7"),
+        ("DELETE", "/notes"),
+        ("PUT", "/files/a/b.txt"),
+        ("GET", "/other"),
+    ] {
+        println_str(f"{request.0} {request.1}: {answer(routes, request.0, request.1)}");
+    };
+    0
+}

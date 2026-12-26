@@ -1,0 +1,197 @@
+import routing;
+import std.option;
+import std.result;
+import std.string;
+import std.testing;
+import std.vec;
+
+/// Adds routes with the numbers 1, 2, 3. Each text is a method and a pattern.
+fn numbered(texts: Vec[String]) -> Result[Router[Int], RouteError] {
+    let mut router: Router[Int] = routing.new_router();
+    let mut number = 1;
+    for text in texts {
+        let words = string.split(text, " ");
+        router.add(words[0], words[1], number)?;
+        number = number + 1;
+    };
+    Ok(router)
+}
+
+/// The number of the route and its named parts, for example `2 id=42`.
+fn found(router: Router[Int], method: String, path: String) -> String {
+    match router.find(method, path) {
+        Matched(number, params) => {
+            let mut out = f"{number}";
+            for item in params.list() {
+                out = f"{out} {item.0}={item.1}";
+            };
+            out
+        },
+        WrongMethod(allowed) => f"allowed: {string.join(allowed, ", ")}",
+        NoRoute => "none",
+    }
+}
+
+fn error_of(texts: Vec[String]) -> String {
+    match numbered(texts) {
+        Ok(_) => "ok",
+        Err(InvalidPattern(_)) => "pattern",
+        Err(InvalidMethod(_)) => "method",
+        Err(Hidden(route)) => f"hidden by {route}",
+        Err(Full) => "full",
+    }
+}
+
+#[test]
+fn texts_names_and_the_rest_match() -> () effects { panic } {
+    let Ok(router) = numbered([
+        "GET /",
+        "GET /users/me",
+        "GET /users/:id",
+        "GET /users/:id/files/:file_2",
+        "* /users/:id",
+        "GET /files/*",
+        "* /*",
+    ]) else {
+        testing.fail("routes");
+        return;
+    };
+    testing.assert_eq(router.len(), 7);
+    testing.assert_eq(found(router, "GET", "/"), "1");
+    testing.assert_eq(found(router, "GET", "/users/me"), "2");
+    testing.assert_eq(found(router, "GET", "/users/42"), "3 id=42");
+    testing.assert_eq(found(router, "get", "/users/a%20b"), "3 id=a%20b");
+    testing.assert_eq(found(router, "GET", "/users/42/files/a.txt"), "4 id=42 file_2=a.txt");
+    testing.assert_eq(found(router, "DELETE", "/users/42"), "5 id=42");
+    testing.assert_eq(found(router, "GET", "/files"), "6");
+    testing.assert_eq(found(router, "GET", "/files/a/b/c"), "6");
+    testing.assert_eq(found(router, "GET", "/Users/42"), "7");
+    testing.assert_eq(found(router, "PATCH", "/"), "7");
+}
+
+#[test]
+fn empty_parts_do_not_count() -> () effects { panic } {
+    let Ok(router) = numbered(["GET /a/b/", "GET //c"]) else {
+        testing.fail("routes");
+        return;
+    };
+    testing.assert_eq(found(router, "GET", "/a/b"), "1");
+    testing.assert_eq(found(router, "GET", "//a///b//"), "1");
+    testing.assert_eq(found(router, "GET", "/c/"), "2");
+    testing.assert_eq(found(router, "GET", "/a"), "none");
+    testing.assert_eq(found(router, "GET", "/a/b/c"), "none");
+    testing.assert_eq(found(router, "GET", "a/b"), "none");
+    testing.assert_eq(found(router, "GET", ""), "none");
+}
+
+#[test]
+fn a_wrong_method_is_not_a_wrong_path() -> () effects { panic } {
+    let Ok(router) = numbered(["GET /a", "POST /a", "GET /:x", "PUT /:x"]) else {
+        testing.fail("routes");
+        return;
+    };
+    testing.assert_eq(found(router, "DELETE", "/a"), "allowed: GET, POST, PUT");
+    testing.assert_eq(found(router, "PUT", "/a"), "4 x=a");
+    testing.assert_eq(found(router, "DELETE", "/a/b"), "none");
+}
+
+#[test]
+fn a_route_cannot_hide_another() -> () effects { panic } {
+    for texts in [
+        ["GET /a", "GET /a"],
+        ["GET /a", "get //a/"],
+        ["GET /:x", "GET /:y"],
+        ["GET /a/*", "GET /a/*"],
+        ["GET /:x", "GET /a"],
+        ["GET /*", "GET /:x"],
+        ["GET /*", "GET /"],
+        ["GET /a/*", "GET /a"],
+        ["GET /:x/b", "GET /a/:y"],
+        ["* /a", "GET /a"],
+        ["* /a", "GET /:x"],
+        ["* /a", "* /a"],
+    ] {
+        testing.assert_msg(
+            string.starts_with(error_of(texts), "hidden by "),
+            string.join(texts, ", "),
+        );
+    };
+    testing.assert_eq(
+        error_of(["GET /b", "GET /users/:id", "GET /users/me"]),
+        "hidden by GET /users/:id",
+    );
+    for texts in [
+        ["GET /a", "GET /:x"],
+        ["GET /a", "GET /*"],
+        ["GET /", "GET /*"],
+        ["GET /a", "GET /a/*"],
+        ["GET /a/:y", "GET /:x/b"],
+        ["GET /:x", "* /a"],
+        ["GET /a", "POST /a"],
+        ["GET /:x", "GET /a/b"],
+        ["GET /a/:x", "GET /b/c"],
+    ] {
+        testing.assert_msg(error_of(texts) == "ok", string.join(texts, ", "));
+    };
+}
+
+#[test]
+fn wrong_routes_are_errors_and_change_nothing() -> () effects { panic } {
+    for pattern in ["", "a", "/a/*/b", "/:", "/:a-b", "/:a/:a"] {
+        let mut router: Router[Int] = routing.new_router();
+        testing.assert_msg(router.add("GET", "/ok", 1).is_ok(), pattern);
+        let is_refused = match router.add("GET", pattern, 2) {
+            Err(InvalidPattern(_)) => true,
+            _ => false,
+        };
+        testing.assert_msg(is_refused, pattern);
+        testing.assert_eq(router.len(), 1);
+        testing.assert_eq(found(router, "GET", "/ok"), "1");
+    };
+    let mut router: Router[Int] = routing.new_router();
+    testing.assert(router.add("GET", "/a b", 1).is_err());
+    for method in ["", "GE T", "GET1", "**", "GET,POST"] {
+        testing.assert(router.add(method, "/a", 1) == Err(InvalidMethod(method)));
+    };
+    testing.assert(router.add("M-SEARCH", "/a", 1).is_ok());
+    testing.assert(router.add("get", "/a", 2).is_ok());
+    testing.assert_eq(found(router, "GET", "/a"), "2");
+}
+
+#[test]
+fn a_router_can_have_a_limit() -> () effects { panic } {
+    let mut small: Router[Int] = routing.new_router_with_limit(2);
+    testing.assert(small.add("GET", "/a", 1).is_ok());
+    testing.assert(small.add("GET", "/b", 2).is_ok());
+    testing.assert(small.add("GET", "/c", 3) == Err(Full()));
+    testing.assert_eq(small.len(), 2);
+    let mut large: Router[Int] = routing.new_router();
+    for i in 0..300 {
+        testing.assert(large.add("GET", f"/part{i}/:x", i).is_ok());
+    };
+    testing.assert_eq(found(large, "GET", "/part299/y"), "299 x=y");
+}
+
+#[test]
+fn a_route_can_be_a_function() -> () effects { panic } {
+    let mut router: Router[Fn(Params) -> String] = routing.new_router();
+    let _ = router.add("GET", "/hello/:name", |params: Params| -> String {
+        f"hello {params.get("name").unwrap_or("?")}"
+    });
+    let _ = router.add("GET", "/bye", |_params: Params| -> String {
+        "bye"
+    });
+    let answer = match router.find("GET", "/hello/ann") {
+        Matched(run, params) => run(params),
+        _ => "-",
+    };
+    testing.assert_eq(answer, "hello ann");
+    testing.assert(routing_miss(router));
+}
+
+fn routing_miss(router: Router[Fn(Params) -> String]) -> Bool {
+    match router.find("GET", "/hello") {
+        NoRoute => true,
+        _ => false,
+    }
+}
