@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (not released)
+## 0.1.0 (2026-12-26)
 
 - `Router[T]` with texts, parameters and the rest of a path, and with every type as target.
 - It takes the place of `std.router`. The main differences:

@@ -2,7 +2,7 @@
 
 Finds the target for the method and the path of a request. This is a package for the programming language [AICore](https://github.com/keaz/aicore).
 
-**Status:** version 0.1.0 is not released yet, so the public functions can change.
+**Status:** before version 1.0, a new minor version can change the public functions.
 
 ## Use it
 
