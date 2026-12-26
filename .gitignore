@@ -1,0 +1,6 @@
+target/
+.aic/
+.aic-cache/
+aic-build/
+*.o
+.DS_Store
