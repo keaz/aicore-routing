@@ -87,7 +87,7 @@ struct Route[T] {
 /// - with equal methods, the first part that differs decides: a text is more exact than
 ///   `:name`, and `:name` is more exact than `*`.
 ///
-/// ```aic
+/// ```liyana
 /// let mut routes: Router[Int] = routing.new_router();
 /// routes.add("GET", "/users/me", 1)?;
 /// routes.add("GET", "/users/:id", 2)?;

@@ -1,6 +1,6 @@
 //! The routes of a small service. The target of a route is a variant of an enum.
 //!
-//! Run: aic run examples/notes.aic
+//! Run: aic run examples/notes.liy
 import routing;
 import std.io;
 import std.option;

@@ -1,6 +1,6 @@
 target/
-.aic/
-.aic-cache/
+.liyana/
+.liyana-cache/
 aic-build/
 *.o
 .DS_Store

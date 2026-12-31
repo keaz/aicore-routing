@@ -1,6 +1,6 @@
-# Routing for AICore
+# Routing for Liyana
 
-Finds the target for the method and the path of a request. This is a package for the programming language [AICore](https://github.com/keaz/aicore).
+Finds the target for the method and the path of a request. This is a package for the programming language [Liyana](https://github.com/keaz/aicore).
 
 **Status:** before version 1.0, a new minor version can change the public functions.
 
@@ -13,7 +13,7 @@ routing = { git = "https://github.com/keaz/aicore-routing", tag = "v0.1.0" }
 
 The target of a route can have every type: a variant of an enum, a number or a function.
 
-```aic
+```liyana
 let mut routes: Router[Page] = routing.new_router();
 routes.add("GET", "/notes", List())?;
 routes.add("GET", "/notes/:id", Show())?;
@@ -26,7 +26,7 @@ match routes.find("GET", "/notes/7") {
 }
 ```
 
-[`examples/notes.aic`](examples/notes.aic) is a complete program.
+[`examples/notes.liy`](examples/notes.liy) is a complete program.
 
 ## Patterns
 
@@ -43,7 +43,7 @@ The package does not know HTTP. It works with the package [http](https://github.
 
 ## Rules
 
-- The package is written in AICore. It has no intrinsic function and no C code.
+- The package is written in Liyana. It has no intrinsic function and no C code.
 - It has tests and examples. `./ci.sh` runs all checks.
 - When it needs something that only the compiler or `std` can give, the general feature gets an issue in the compiler repository.
 
